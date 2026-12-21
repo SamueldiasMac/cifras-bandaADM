@@ -290,6 +290,8 @@
     let scrolling = false;
     let acc = 0;
     let lastTs = 0;
+    let userTouching = false;
+    let resumeTimer = null;
 
     function formatarData(isoOuDate) {
       const d = isoOuDate instanceof Date ? isoOuDate : new Date(isoOuDate);
@@ -479,11 +481,30 @@
       lastTs = performance.now();
     }
     scrollBtn.onclick = () => setScrolling(!scrolling);
-    window.addEventListener("touchstart", () => { if (scrolling) setScrolling(false); }, { passive: true });
+
+    window.addEventListener("touchstart", () => {
+      if (!scrolling) return;
+      userTouching = true;
+      clearTimeout(resumeTimer);
+    }, { passive: true });
+
+    window.addEventListener("touchend", () => {
+      if (!scrolling) return;
+      clearTimeout(resumeTimer);
+      resumeTimer = setTimeout(() => {
+        userTouching = false;
+        lastTs = performance.now();
+      }, 250);
+    }, { passive: true });
+
+    window.addEventListener("touchcancel", () => {
+      userTouching = false;
+      lastTs = performance.now();
+    }, { passive: true });
 
     function tick(ts) {
-      if (scrolling) {
-        const dt = (ts - lastTs) / 1000;
+      if (scrolling && !userTouching) {
+        const dt = Math.min((ts - lastTs) / 1000, 0.1);
         acc += dt * speed;
         const px = Math.floor(acc);
         if (px > 0) { window.scrollBy(0, px); acc -= px; }
