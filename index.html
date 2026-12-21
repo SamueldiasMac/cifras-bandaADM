@@ -14,7 +14,7 @@
     .linha { margin-bottom: 14px; white-space: pre-wrap; }
     .acordes { color: var(--chord); font-weight: 700; }
     .meta { color: #9ca3af; font-family: system-ui, sans-serif; font-size: 13px; margin-bottom: 16px; }
-    .status { font-size: 12px; color: #93c5fd; margin-left: auto; }
+    .status { font-size: 12px; color: #93c5fd; margin-left: auto; background: #162032; padding: 5px 10px; border-radius: 999px; border: 1px solid #2b3f63; }
   </style>
 </head>
 <body>
@@ -45,7 +45,7 @@
   <script>
     const NOTAS = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
     const BEMOL = { Db: "C#", Eb: "D#", Gb: "F#", Ab: "G#", Bb: "A#" };
-    const CACHE_KEY = "cifras_pwa_cache_v1";
+    const CACHE_KEY = "cifras_pwa_cache_v2";
 
     const MUSICA_PADRAO = [
       {
@@ -61,6 +61,8 @@
     ];
 
     let musicas = [];
+    let versaoAtual = "exemplo local";
+    let importadoEm = "";
     let currentIndex = 0;
     let shift = 0;
     let fontSize = 17;
@@ -68,8 +70,16 @@
     let acc = 0;
     let lastTs = 0;
 
-    function setStatus(msg) {
-      document.getElementById("status").textContent = msg;
+    function formatarData(isoOuDate) {
+      const d = isoOuDate instanceof Date ? isoOuDate : new Date(isoOuDate);
+      if (isNaN(d.getTime())) return String(isoOuDate);
+      return d.toLocaleDateString("pt-BR");
+    }
+
+    function atualizarStatus() {
+      const el = document.getElementById("status");
+      const infoImport = importadoEm ? ` • salvo em ${importadoEm}` : "";
+      el.textContent = `Versão: ${versaoAtual} (${musicas.length} música${musicas.length === 1 ? "" : "s"})${infoImport}`;
     }
 
     function transporLinha(texto, st) {
@@ -90,7 +100,7 @@
     function render() {
       const m = musicas[currentIndex];
       if (!m) return;
-      document.getElementById("meta").textContent = `${m.titulo} — ${m.artista || ""} (Tom original: ${m.tomOriginal || "?"})`;
+      document.getElementById("meta").textContent = `${m.titulo} — ${m.artista || ""} (Tom original: ${m.tomOriginal || "?"})  |  Repertório: ${versaoAtual}`;
       document.getElementById("tomInfo").textContent = `${shift >= 0 ? "+" : ""}${shift} st`;
       const sheet = document.getElementById("sheet");
       sheet.style.fontSize = fontSize + "px";
@@ -109,14 +119,33 @@
       });
     }
 
-    function salvarMusicas(lista, origem) {
+    function extrairDados(data, fallbackVersao) {
+      if (Array.isArray(data)) {
+        return { lista: data, versao: fallbackVersao };
+      }
+      if (data && Array.isArray(data.musicas)) {
+        return {
+          lista: data.musicas,
+          versao: data.versao ? String(data.versao) : fallbackVersao
+        };
+      }
+      throw new Error("Formato inválido. Use uma lista [...] ou { versao, musicas: [...] }.");
+    }
+
+    function salvarMusicas(lista, versao, dataImportacao) {
       musicas = Array.isArray(lista) && lista.length ? lista : MUSICA_PADRAO;
+      versaoAtual = versao || "sem data";
+      importadoEm = dataImportacao || "";
       currentIndex = 0;
       shift = 0;
-      localStorage.setItem(CACHE_KEY, JSON.stringify(musicas));
+      localStorage.setItem(CACHE_KEY, JSON.stringify({
+        versao: versaoAtual,
+        importadoEm,
+        musicas
+      }));
       popularSelect();
       render();
-      setStatus(`${musicas.length} música(s) • ${origem}`);
+      atualizarStatus();
     }
 
     async function carregarMusicas() {
@@ -124,11 +153,13 @@
       if (cached) {
         try {
           const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length) {
-            musicas = parsed;
+          if (parsed && Array.isArray(parsed.musicas) && parsed.musicas.length) {
+            musicas = parsed.musicas;
+            versaoAtual = parsed.versao || "sem data";
+            importadoEm = parsed.importadoEm || "";
             popularSelect();
             render();
-            setStatus(`${musicas.length} música(s) • cache`);
+            atualizarStatus();
           }
         } catch (_) {}
       }
@@ -137,15 +168,16 @@
         try {
           const res = await fetch("./musicas.json", { cache: "no-store" });
           if (res.ok) {
-            const data = await res.json();
-            salvarMusicas(data, "musicas.json");
+            const raw = await res.json();
+            const { lista, versao } = extrairDados(raw, formatarData(new Date()));
+            salvarMusicas(lista, versao, formatarData(new Date()));
             return;
           }
         } catch (_) {}
       }
 
       if (!musicas.length) {
-        salvarMusicas(MUSICA_PADRAO, "exemplo local");
+        salvarMusicas(MUSICA_PADRAO, "exemplo local", "");
       }
     }
 
@@ -156,9 +188,11 @@
       if (!file) return;
       try {
         const texto = await file.text();
-        const data = JSON.parse(texto);
-        if (!Array.isArray(data)) throw new Error("O JSON precisa ser uma lista ([...]) de músicas.");
-        salvarMusicas(data, file.name);
+        const raw = JSON.parse(texto);
+        const dataArquivo = file.lastModified ? formatarData(new Date(file.lastModified)) : formatarData(new Date());
+        const { lista, versao } = extrairDados(raw, dataArquivo);
+        const agora = `${formatarData(new Date())} ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
+        salvarMusicas(lista, versao, agora);
       } catch (err) {
         alert("Erro ao importar JSON: " + err.message);
       } finally {
@@ -167,11 +201,16 @@
     };
 
     document.getElementById("exportBtn").onclick = () => {
-      const blob = new Blob([JSON.stringify(musicas, null, 2)], { type: "application/json" });
+      const hoje = new Date().toISOString().slice(0, 10);
+      const pacote = {
+        versao: formatarData(new Date()),
+        musicas
+      };
+      const blob = new Blob([JSON.stringify(pacote, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = "musicas.json";
+      a.download = `musicas-${hoje}.json`;
       a.click();
       URL.revokeObjectURL(url);
     };
@@ -179,6 +218,8 @@
     document.getElementById("resetBtn").onclick = () => {
       localStorage.removeItem(CACHE_KEY);
       musicas = [];
+      versaoAtual = "exemplo local";
+      importadoEm = "";
       carregarMusicas();
     };
 
