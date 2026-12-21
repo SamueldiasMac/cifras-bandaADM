@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cifras PWA</title>
+  <style>
+    :root { --bg: #111318; --panel: #1b1f27; --text: #f3f4f6; --chord: #60a5fa; --accent: #2563eb; }
+    body { margin: 0; background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; }
+    header { position: sticky; top: 0; z-index: 10; background: var(--panel); padding: 10px 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; border-bottom: 1px solid #2e3542; }
+    select, button { background: #262c38; color: var(--text); border: 1px solid #3c4658; border-radius: 8px; padding: 8px 11px; font-size: 14px; cursor: pointer; }
+    button.active { background: var(--accent); border-color: #3b82f6; }
+    main { max-width: 820px; margin: 0 auto; padding: 22px 16px 160px; font-family: ui-monospace, "Cascadia Code", monospace; font-size: 17px; line-height: 1.45; }
+    .linha { margin-bottom: 14px; white-space: pre-wrap; }
+    .acordes { color: var(--chord); font-weight: 700; }
+    .meta { color: #9ca3af; font-family: system-ui, sans-serif; font-size: 13px; margin-bottom: 16px; }
+    .status { font-size: 12px; color: #93c5fd; margin-left: auto; }
+  </style>
+</head>
+<body>
+  <header>
+    <select id="songSelect"></select>
+    <button id="tomDown">-1</button>
+    <strong id="tomInfo">0 st</strong>
+    <button id="tomUp">+1</button>
+    <button id="scrollBtn">Auto-rolagem: OFF</button>
+    <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
+      Vel. <input id="speed" type="range" min="8" max="90" value="28" />
+    </label>
+    <button id="fontDown">A-</button>
+    <button id="fontUp">A+</button>
+
+    <input id="jsonInput" type="file" accept=".json,application/json" hidden />
+    <button id="importBtn" type="button">Importar JSON</button>
+    <button id="exportBtn" type="button">Exportar JSON</button>
+    <button id="resetBtn" type="button">Limpar cache</button>
+    <span id="status" class="status"></span>
+  </header>
+
+  <main>
+    <div id="meta" class="meta"></div>
+    <div id="sheet"></div>
+  </main>
+
+  <script>
+    const NOTAS = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    const BEMOL = { Db: "C#", Eb: "D#", Gb: "F#", Ab: "G#", Bb: "A#" };
+    const CACHE_KEY = "cifras_pwa_cache_v1";
+
+    const MUSICA_PADRAO = [
+      {
+        id: "exemplo-1",
+        titulo: "Quero Conhecer Jesus",
+        artista: "Alessandro Vilas Boas",
+        tomOriginal: "C",
+        linhas: [
+          { chords: "C               G/B           Am7             F", lyrics: "Quero conhecer Jesus, quero ser cheio do teu amor" },
+          { chords: "Dm7             G7            C               G", lyrics: "Guia os meus passos no caminho, firma o meu coração" }
+        ]
+      }
+    ];
+
+    let musicas = [];
+    let currentIndex = 0;
+    let shift = 0;
+    let fontSize = 17;
+    let scrolling = false;
+    let acc = 0;
+    let lastTs = 0;
+
+    function setStatus(msg) {
+      document.getElementById("status").textContent = msg;
+    }
+
+    function transporLinha(texto, st) {
+      return texto.replace(/\b([A-G][#b]?)\b/g, (nota) => {
+        const norm = BEMOL[nota] || nota;
+        const i = NOTAS.indexOf(norm);
+        return i === -1 ? nota : NOTAS[(i + st + 120) % 12];
+      });
+    }
+
+    function popularSelect() {
+      const select = document.getElementById("songSelect");
+      select.innerHTML = musicas.map((m, i) => `<option value="${i}">${m.titulo || "Sem título"}</option>`).join("");
+      select.value = String(currentIndex);
+      select.onchange = (e) => { currentIndex = Number(e.target.value); shift = 0; render(); };
+    }
+
+    function render() {
+      const m = musicas[currentIndex];
+      if (!m) return;
+      document.getElementById("meta").textContent = `${m.titulo} — ${m.artista || ""} (Tom original: ${m.tomOriginal || "?"})`;
+      document.getElementById("tomInfo").textContent = `${shift >= 0 ? "+" : ""}${shift} st`;
+      const sheet = document.getElementById("sheet");
+      sheet.style.fontSize = fontSize + "px";
+      sheet.innerHTML = "";
+
+      (m.linhas || []).forEach((l) => {
+        const wrap = document.createElement("div");
+        wrap.className = "linha";
+        const c = document.createElement("div");
+        c.className = "acordes";
+        c.textContent = transporLinha(l.chords || "", shift);
+        const ly = document.createElement("div");
+        ly.textContent = l.lyrics || "";
+        wrap.append(c, ly);
+        sheet.appendChild(wrap);
+      });
+    }
+
+    function salvarMusicas(lista, origem) {
+      musicas = Array.isArray(lista) && lista.length ? lista : MUSICA_PADRAO;
+      currentIndex = 0;
+      shift = 0;
+      localStorage.setItem(CACHE_KEY, JSON.stringify(musicas));
+      popularSelect();
+      render();
+      setStatus(`${musicas.length} música(s) • ${origem}`);
+    }
+
+    async function carregarMusicas() {
+      const cached = localStorage.getItem(CACHE_KEY);
+      if (cached) {
+        try {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length) {
+            musicas = parsed;
+            popularSelect();
+            render();
+            setStatus(`${musicas.length} música(s) • cache`);
+          }
+        } catch (_) {}
+      }
+
+      if (location.protocol !== "file:") {
+        try {
+          const res = await fetch("./musicas.json", { cache: "no-store" });
+          if (res.ok) {
+            const data = await res.json();
+            salvarMusicas(data, "musicas.json");
+            return;
+          }
+        } catch (_) {}
+      }
+
+      if (!musicas.length) {
+        salvarMusicas(MUSICA_PADRAO, "exemplo local");
+      }
+    }
+
+    const jsonInput = document.getElementById("jsonInput");
+    document.getElementById("importBtn").onclick = () => jsonInput.click();
+    jsonInput.onchange = async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const texto = await file.text();
+        const data = JSON.parse(texto);
+        if (!Array.isArray(data)) throw new Error("O JSON precisa ser uma lista ([...]) de músicas.");
+        salvarMusicas(data, file.name);
+      } catch (err) {
+        alert("Erro ao importar JSON: " + err.message);
+      } finally {
+        jsonInput.value = "";
+      }
+    };
+
+    document.getElementById("exportBtn").onclick = () => {
+      const blob = new Blob([JSON.stringify(musicas, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "musicas.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    };
+
+    document.getElementById("resetBtn").onclick = () => {
+      localStorage.removeItem(CACHE_KEY);
+      musicas = [];
+      carregarMusicas();
+    };
+
+    document.getElementById("tomDown").onclick = () => { shift--; render(); };
+    document.getElementById("tomUp").onclick = () => { shift++; render(); };
+    document.getElementById("fontDown").onclick = () => { fontSize = Math.max(13, fontSize - 2); render(); };
+    document.getElementById("fontUp").onclick = () => { fontSize = Math.min(30, fontSize + 2); render(); };
+
+    const scrollBtn = document.getElementById("scrollBtn");
+    scrollBtn.onclick = () => {
+      scrolling = !scrolling;
+      scrollBtn.textContent = `Auto-rolagem: ${scrolling ? "ON" : "OFF"}`;
+      scrollBtn.classList.toggle("active", scrolling);
+      lastTs = performance.now();
+    };
+    window.addEventListener("touchstart", () => {
+      if (scrolling) scrollBtn.click();
+    }, { passive: true });
+
+    function tick(ts) {
+      if (scrolling) {
+        const dt = (ts - lastTs) / 1000;
+        const speed = Number(document.getElementById("speed").value);
+        acc += dt * speed;
+        const px = Math.floor(acc);
+        if (px > 0) { window.scrollBy(0, px); acc -= px; }
+      }
+      lastTs = ts;
+      requestAnimationFrame(tick);
+    }
+
+    carregarMusicas();
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>
